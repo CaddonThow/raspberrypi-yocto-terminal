@@ -8,14 +8,23 @@ on:
         required: false
         default: '1.0.0'
         type: string
-      server_address:
-        description: 'Cache server address'
-        required: false
-        default: 'ubuntu@119.91.232.180'
-        type: string
-      server_password:
-        description: 'Server SSH password'
+      cos_secret_id:
+        description: 'Tencent Cloud COS SecretID'
         required: true
+        type: string
+      cos_secret_key:
+        description: 'Tencent Cloud COS SecretKey'
+        required: true
+        type: string
+      cos_bucket:
+        description: 'COS Bucket name'
+        required: false
+        default: 'yocto-cache-1385122969'
+        type: string
+      cos_region:
+        description: 'COS Region'
+        required: false
+        default: 'ap-guangzhou'
         type: string
 
 jobs:
@@ -23,63 +32,97 @@ jobs:
     name: Download downloads cache
     runs-on: ubuntu-24.04
     steps:
-      - name: Download downloads cache with rsync
+      - name: Download downloads cache from COS
         env:
-          SERVER_ADDR: ${{ inputs.server_address }}
-          SERVER_PASS: ${{ inputs.server_password }}
+          COS_SECRET_ID: ${{ inputs.cos_secret_id }}
+          COS_SECRET_KEY: ${{ inputs.cos_secret_key }}
+          COS_BUCKET: ${{ inputs.cos_bucket }}
+          COS_REGION: ${{ inputs.cos_region }}
         run: |
-          sudo apt-get update && sudo apt-get install -y sshpass zstd rsync
-          echo "Downloading downloads.tar.zst from $SERVER_ADDR using rsync..."
-          sshpass -p "$SERVER_PASS" rsync -avz --progress --partial \
-            -e "ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null" \
-            ${SERVER_ADDR}:~/raspberrypi-yocto-terminal/build-cache/downloads.tar.zst \
-            downloads.tar.zst || { echo "Warning: downloads.tar.zst download failed"; exit 0; }
+          # Install COSCLI
+          wget -q https://github.com/tencentyun/coscli/releases/download/v0.11.0-beta/coscli-linux -O coscli
+          chmod +x coscli
+          sudo mv coscli /usr/local/bin/coscli
 
-          if [ -f "downloads.tar.zst" ]; then
-            echo "downloads.tar.zst downloaded successfully"
-            ls -lh downloads.tar.zst
-          else
-            echo "Failed to download downloads.tar.zst"
-          fi
+          # Configure COSCLI
+          mkdir -p ~/.coscli
+          cat > ~/.cos.yaml << EOF
+          cos:
+            base:
+              secretid: ${COS_SECRET_ID}
+              secretkey: ${COS_SECRET_KEY}
+              protocol: https
+            buckets:
+            - name: ${COS_BUCKET}
+              alias: default
+              region: ${COS_REGION}
+              endpoint: cos.${COS_REGION}.myqcloud.com
+          EOF
+
+          # Create cache directory
+          mkdir -p build/downloads
+
+          # Download downloads cache from COS
+          echo "Downloading downloads cache from COS..."
+          /usr/local/bin/coscli sync cos://default/yocto-cache/downloads/ build/downloads/ --recursive
+
+          echo "Downloads cache downloaded, size:"
+          du -sh build/downloads/
 
       - name: Upload downloads cache artifact
         uses: actions/upload-artifact@v4
         with:
           name: downloads-cache
-          path: downloads.tar.zst
+          path: build/downloads/
           retention-days: 1
-        if: always()
 
   download-sstate-cache:
     name: Download sstate cache
     runs-on: ubuntu-24.04
     steps:
-      - name: Download sstate-cache with rsync
+      - name: Download sstate-cache from COS
         env:
-          SERVER_ADDR: ${{ inputs.server_address }}
-          SERVER_PASS: ${{ inputs.server_password }}
+          COS_SECRET_ID: ${{ inputs.cos_secret_id }}
+          COS_SECRET_KEY: ${{ inputs.cos_secret_key }}
+          COS_BUCKET: ${{ inputs.cos_bucket }}
+          COS_REGION: ${{ inputs.cos_region }}
         run: |
-          sudo apt-get update && sudo apt-get install -y sshpass zstd rsync
-          echo "Downloading sstate-cache.tar.zst from $SERVER_ADDR using rsync..."
-          sshpass -p "$SERVER_PASS" rsync -avz --progress --partial \
-            -e "ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null" \
-            ${SERVER_ADDR}:~/raspberrypi-yocto-terminal/build-cache/sstate-cache.tar.zst \
-            sstate-cache.tar.zst || { echo "Warning: sstate-cache.tar.zst download failed"; exit 0; }
+          # Install COSCLI
+          wget -q https://github.com/tencentyun/coscli/releases/download/v0.11.0-beta/coscli-linux -O coscli
+          chmod +x coscli
+          sudo mv coscli /usr/local/bin/coscli
 
-          if [ -f "sstate-cache.tar.zst" ]; then
-            echo "sstate-cache.tar.zst downloaded successfully"
-            ls -lh sstate-cache.tar.zst
-          else
-            echo "Failed to download sstate-cache.tar.zst"
-          fi
+          # Configure COSCLI
+          mkdir -p ~/.coscli
+          cat > ~/.cos.yaml << EOF
+          cos:
+            base:
+              secretid: ${COS_SECRET_ID}
+              secretkey: ${COS_SECRET_KEY}
+              protocol: https
+            buckets:
+            - name: ${COS_BUCKET}
+              alias: default
+              region: ${COS_REGION}
+              endpoint: cos.${COS_REGION}.myqcloud.com
+          EOF
+
+          # Create cache directory
+          mkdir -p build/sstate-cache
+
+          # Download sstate-cache from COS
+          echo "Downloading sstate-cache from COS..."
+          /usr/local/bin/coscli sync cos://default/yocto-cache/sstate-cache/ build/sstate-cache/ --recursive
+
+          echo "Sstate-cache downloaded, size:"
+          du -sh build/sstate-cache/
 
       - name: Upload sstate-cache artifact
         uses: actions/upload-artifact@v4
         with:
           name: sstate-cache
-          path: sstate-cache.tar.zst
+          path: build/sstate-cache/
           retention-days: 1
-        if: always()
 
   build-yocto-image:
     name: Build Yocto Image
@@ -134,35 +177,15 @@ jobs:
       - name: Download cache artifacts
         uses: actions/download-artifact@v4
         with:
-          path: cache-temp/
+          path: build/
 
-      - name: Extract cache archives
+      - name: Verify cache
         run: |
-          mkdir -p build/downloads build/sstate-cache
-
-          echo "Extracting downloads cache..."
-          if [ -f "cache-temp/downloads-cache/downloads.tar.zst" ]; then
-            zstd -d cache-temp/downloads-cache/downloads.tar.zst -o build/downloads.tar
-            tar -xf build/downloads.tar -C build/downloads/
-            rm build/downloads.tar
-            echo "downloads cache extracted successfully"
-            du -sh build/downloads/
-          else
-            echo "No downloads.tar.zst found"
-          fi
-
-          echo "Extracting sstate-cache..."
-          if [ -f "cache-temp/sstate-cache/sstate-cache.tar.zst" ]; then
-            zstd -d cache-temp/sstate-cache/sstate-cache.tar.zst -o build/sstate-cache.tar
-            tar -xf build/sstate-cache.tar -C build/sstate-cache/
-            rm build/sstate-cache.tar
-            echo "sstate-cache extracted successfully"
-            du -sh build/sstate-cache/
-          else
-            echo "No sstate-cache.tar.zst found"
-          fi
-
-          rm -rf cache-temp
+          echo "Verifying cache directories..."
+          echo "Downloads cache:"
+          du -sh build/downloads/ 2>/dev/null || echo "Empty"
+          echo "Sstate-cache:"
+          du -sh build/sstate-cache/ 2>/dev/null || echo "Empty"
           df -h
 
       - name: Build Yocto image
