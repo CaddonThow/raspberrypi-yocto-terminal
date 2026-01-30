@@ -26,11 +26,38 @@ on:
         required: false
         default: 'ap-guangzhou'
         type: string
+      enable_downloads_cache:
+        description: 'Download downloads cache from COS'
+        required: false
+        default: true
+        type: boolean
+      enable_sstate_cache:
+        description: 'Download sstate-cache from COS'
+        required: false
+        default: true
+        type: boolean
 
 jobs:
+  placeholder-downloads:
+    name: Downloads Cache Placeholder
+    runs-on: ubuntu-24.04
+    if: ${{ !inputs.enable_downloads_cache }}
+    steps:
+      - name: Create placeholder
+        run: echo "Downloads cache download skipped"
+
+  placeholder-sstate:
+    name: Sstate Cache Placeholder
+    runs-on: ubuntu-24.04
+    if: ${{ !inputs.enable_sstate_cache }}
+    steps:
+      - name: Create placeholder
+        run: echo "Sstate-cache download skipped"
+
   download-downloads-cache:
     name: Download downloads cache
     runs-on: ubuntu-24.04
+    if: ${{ inputs.enable_downloads_cache }}
     steps:
       - name: Download downloads cache from COS
         env:
@@ -79,6 +106,7 @@ jobs:
   download-sstate-cache:
     name: Download sstate cache
     runs-on: ubuntu-24.04
+    if: ${{ inputs.enable_sstate_cache }}
     steps:
       - name: Download sstate-cache from COS
         env:
@@ -127,7 +155,7 @@ jobs:
   build-yocto-image:
     name: Build Yocto Image
     runs-on: ubuntu-24.04
-    needs: [download-downloads-cache, download-sstate-cache]
+    needs: [placeholder-downloads, placeholder-sstate, download-downloads-cache, download-sstate-cache]
     steps:
       - name: Maximize build space
         uses: easimon/maximize-build-space@master
@@ -176,6 +204,7 @@ jobs:
 
       - name: Download cache artifacts
         uses: actions/download-artifact@v4
+        continue-on-error: true
         with:
           path: build/
 
