@@ -19,9 +19,72 @@ on:
         type: string
 
 jobs:
+  download-downloads-cache:
+    name: Download downloads cache
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download downloads cache with rsync
+        env:
+          SERVER_ADDR: ${{ inputs.server_address }}
+          SERVER_PASS: ${{ inputs.server_password }}
+        run: |
+          sudo apt-get update && sudo apt-get install -y sshpass zstd rsync
+          echo "Downloading downloads.tar.zst from $SERVER_ADDR using rsync..."
+          sshpass -p "$SERVER_PASS" rsync -avz --progress --partial \
+            -e "ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null" \
+            ${SERVER_ADDR}:~/raspberrypi-yocto-terminal/build-cache/downloads.tar.zst \
+            downloads.tar.zst || { echo "Warning: downloads.tar.zst download failed"; exit 0; }
+
+          if [ -f "downloads.tar.zst" ]; then
+            echo "downloads.tar.zst downloaded successfully"
+            ls -lh downloads.tar.zst
+          else
+            echo "Failed to download downloads.tar.zst"
+          fi
+
+      - name: Upload downloads cache artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: downloads-cache
+          path: downloads.tar.zst
+          retention-days: 1
+        if: always()
+
+  download-sstate-cache:
+    name: Download sstate cache
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download sstate-cache with rsync
+        env:
+          SERVER_ADDR: ${{ inputs.server_address }}
+          SERVER_PASS: ${{ inputs.server_password }}
+        run: |
+          sudo apt-get update && sudo apt-get install -y sshpass zstd rsync
+          echo "Downloading sstate-cache.tar.zst from $SERVER_ADDR using rsync..."
+          sshpass -p "$SERVER_PASS" rsync -avz --progress --partial \
+            -e "ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null" \
+            ${SERVER_ADDR}:~/raspberrypi-yocto-terminal/build-cache/sstate-cache.tar.zst \
+            sstate-cache.tar.zst || { echo "Warning: sstate-cache.tar.zst download failed"; exit 0; }
+
+          if [ -f "sstate-cache.tar.zst" ]; then
+            echo "sstate-cache.tar.zst downloaded successfully"
+            ls -lh sstate-cache.tar.zst
+          else
+            echo "Failed to download sstate-cache.tar.zst"
+          fi
+
+      - name: Upload sstate-cache artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sstate-cache
+          path: sstate-cache.tar.zst
+          retention-days: 1
+        if: always()
+
   build-yocto-image:
     name: Build Yocto Image
     runs-on: ubuntu-24.04
+    needs: [download-downloads-cache, download-sstate-cache]
     steps:
       - name: Maximize build space
         uses: easimon/maximize-build-space@master
@@ -47,7 +110,7 @@ jobs:
             gawk wget git diffstat unzip texinfo gcc build-essential \
             chrpath socat cpio python3-pexpect xz-utils debianutils \
             iputils-ping python3-git python3-pip python3-jinja2 \
-            libsdl1.2-dev xterm python3-subunit zstd liblz4-tool file locales rsync
+            libsdl1.2-dev xterm python3-subunit zstd liblz4-tool file locales
 
           sudo pip3 install kas
 
@@ -68,49 +131,38 @@ jobs:
 
           kas --version
 
-      - name: Sync cache from server
-        env:
-          SERVER_ADDR: ${{ inputs.server_address }}
-          SERVER_PASS: ${{ inputs.server_password }}
-        run: |
-          # Install sshpass for rsync
-          sudo apt-get install -y sshpass
+      - name: Download cache artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: cache-temp/
 
-          # Create cache directories
+      - name: Extract cache archives
+        run: |
           mkdir -p build/downloads build/sstate-cache
 
-          echo "Downloading downloads.tar.zst from $SERVER_ADDR using rsync..."
-          # Using rsync with resume capability for large files
-          sshpass -p "$SERVER_PASS" rsync -avz --progress --partial \
-            -e "ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null" \
-            ${SERVER_ADDR}:~/raspberrypi-yocto-terminal/build-cache/downloads.tar.zst \
-            build/downloads.tar.zst || echo "Warning: downloads.tar.zst download failed"
-
-          if [ -f "build/downloads.tar.zst" ]; then
-            echo "Extracting downloads.tar.zst..."
-            zstd -d build/downloads.tar.zst -o build/downloads.tar
+          echo "Extracting downloads cache..."
+          if [ -f "cache-temp/downloads-cache/downloads.tar.zst" ]; then
+            zstd -d cache-temp/downloads-cache/downloads.tar.zst -o build/downloads.tar
             tar -xf build/downloads.tar -C build/downloads/
             rm build/downloads.tar
-            echo "Downloads cache extracted, size:"
+            echo "downloads cache extracted successfully"
             du -sh build/downloads/
+          else
+            echo "No downloads.tar.zst found"
           fi
 
-          echo "Downloading sstate-cache.tar.zst from $SERVER_ADDR using rsync..."
-          sshpass -p "$SERVER_PASS" rsync -avz --progress --partial \
-            -e "ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null" \
-            ${SERVER_ADDR}:~/raspberrypi-yocto-terminal/build-cache/sstate-cache.tar.zst \
-            build/sstate-cache.tar.zst || echo "Warning: sstate-cache.tar.zst download failed"
-
-          if [ -f "build/sstate-cache.tar.zst" ]; then
-            echo "Extracting sstate-cache.tar.zst..."
-            zstd -d build/sstate-cache.tar.zst -o build/sstate-cache.tar
+          echo "Extracting sstate-cache..."
+          if [ -f "cache-temp/sstate-cache/sstate-cache.tar.zst" ]; then
+            zstd -d cache-temp/sstate-cache/sstate-cache.tar.zst -o build/sstate-cache.tar
             tar -xf build/sstate-cache.tar -C build/sstate-cache/
             rm build/sstate-cache.tar
-            echo "Sstate-cache extracted, size:"
+            echo "sstate-cache extracted successfully"
             du -sh build/sstate-cache/
+          else
+            echo "No sstate-cache.tar.zst found"
           fi
 
-          echo "Cache sync completed"
+          rm -rf cache-temp
           df -h
 
       - name: Build Yocto image
